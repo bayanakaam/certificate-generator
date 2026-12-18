@@ -126,7 +126,11 @@ const EN = {
   'الإجمالي': 'total', 'شهادات %c': 'Certificates %c', 'جاري إنشاء ملف PDF المجمّع...': 'Building the combined PDF...',
   'جميع الشهادات مرتبة حسب الصف.pdf': 'All certificates by class.pdf', 'جاري ضغط الملف...': 'Compressing...', 'الشهادات': 'Certificates',
   '✓ تم توليد %n شهادة في %c صف — تم تحميل ملف ZIP': '✓ Generated %n certificates in %c classes — ZIP downloaded',
-  'تم! افتح ملف ZIP المحمَّل': 'Done! Open the downloaded ZIP file', 'تم الإيقاف': 'Stopped', 'حدث خطأ: ': 'An error occurred: ',
+  'تم! افتح ملف ZIP المحمَّل': 'Done! Open the downloaded ZIP file',
+  'جزء': 'part', 'جاري تجهيز ملف التحميل...': 'Preparing the download...',
+  '✓ تم توليد %n شهادة — الملف كبير فتم تقسيمه إلى %p ملفات ZIP': '✓ Generated %n certificates — the output was large, so it was split into %p ZIP files',
+  'تم! الشهادات في %p ملفات ZIP. إذا سألك المتصفح عن تحميل عدة ملفات اضغط «سماح».': 'Done! The certificates are in %p ZIP files. If the browser asks about downloading multiple files, click "Allow".',
+  'الملف كبير جداً على المتصفح. جرّب اختيار «JPG — حجم أصغر» أو دقة 75%، أو ألغِ خيار PDF، أو ولّد بعض الصفوف في كل مرة.': 'The output is too large for the browser. Try "JPG — smaller size" or 75% resolution, turn off PDF, or generate a few classes at a time.', 'تم الإيقاف': 'Stopped', 'حدث خطأ: ': 'An error occurred: ',
   // ---- delete / new design ----
   'تصميم جديد': 'New design', 'ابدأ تصميماً جديداً (يمسح كل شيء)': 'Start a new design (clears everything)',
   'حذف الصورة': 'Remove image', 'حذف البيانات': 'Remove data', 'الموقع فارغ أصلاً': 'Everything is already empty',

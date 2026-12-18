@@ -1123,6 +1123,43 @@ class PdfOut {
   }
   out() { return this.doc ? this.doc.output('arraybuffer') : null; }
 }
+/* ZIP writer (STORE). The file is assembled from Blob pieces, so the browser never needs
+   one giant block of memory — this is what lets big exports (large images × many students) work. */
+const CRC_T = (() => { const tb = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; tb[n] = c >>> 0; } return tb; })();
+function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+class ZipOut {
+  constructor() {
+    this.parts = []; this.cd = []; this.cdSize = 0; this.size = 0; this.count = 0;
+    const d = new Date();
+    this.time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    this.date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  }
+  async add(name, data) {
+    const blob = data instanceof Blob ? data : new Blob([data]);
+    const crc = crc32(new Uint8Array(await blob.arrayBuffer())), len = blob.size;
+    const nm = new TextEncoder().encode(name);
+    const h = new DataView(new ArrayBuffer(30));
+    h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);   // UTF-8 names
+    h.setUint16(10, this.time, true); h.setUint16(12, this.date, true);
+    h.setUint32(14, crc, true); h.setUint32(18, len, true); h.setUint32(22, len, true); h.setUint16(26, nm.length, true);
+    const c = new DataView(new ArrayBuffer(46));
+    c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+    c.setUint16(12, this.time, true); c.setUint16(14, this.date, true);
+    c.setUint32(16, crc, true); c.setUint32(20, len, true); c.setUint32(24, len, true); c.setUint16(28, nm.length, true);
+    c.setUint32(42, this.size, true);
+    this.parts.push(h.buffer, nm, blob); this.cd.push(c.buffer, nm);
+    this.size += 30 + nm.length + len; this.cdSize += 46 + nm.length; this.count++;
+  }
+  blob() {
+    const e = new DataView(new ArrayBuffer(22));
+    e.setUint32(0, 0x06054b50, true); e.setUint16(8, this.count, true); e.setUint16(10, this.count, true);
+    e.setUint32(12, this.cdSize, true); e.setUint32(16, this.size, true);
+    return new Blob([...this.parts, ...this.cd, e.buffer], { type: 'application/zip' });
+  }
+}
+let ZIP_PART_LIMIT = 1.5 * 1024 ** 3;   // split very large exports into several ZIP files
+const isMemErr = err => /blob|alloc|memory|string length|out of/i.test(String(err && err.message));
+
 function progress(done, total, txt) {
   $('#expBar').style.width = (total ? done / total * 100 : 0) + '%';
   $('#expTxt').textContent = txt;
@@ -1134,7 +1171,6 @@ $('#expGo').onclick = async () => {
   o.name = $('#oName').value; o.pdfClass = $('#oPdfClass').checked; o.pdfAll = $('#oPdfAll').checked; saveSoon();
   if (!o.images && !o.pdfClass && !o.pdfAll) return toast(t('اختر نوعاً واحداً على الأقل من المخرجات'));
   if ((o.pdfClass || o.pdfAll) && typeof jspdf === 'undefined') return toast(t('مكتبة PDF لم تُحمَّل — تأكد من الاتصال بالإنترنت'));
-  if (typeof JSZip === 'undefined') return toast(t('مكتبة الضغط لم تُحمَّل — تأكد من الاتصال بالإنترنت'));
   const groups = getGroups().filter(g => !S.excluded.has(g.key));
   if (!groups.length) return toast(t('اختر صفاً واحداً على الأقل'));
 
@@ -1147,7 +1183,16 @@ $('#expGo').onclick = async () => {
     const cw = Math.round(S.W * o.scale), ch = Math.round(S.H * o.scale);
     const c = document.createElement('canvas'); c.width = cw; c.height = ch;
     const ctx = c.getContext('2d');
-    const zip = new JSZip(), all = o.pdfAll ? new PdfOut(cw, ch) : null;
+    const all = o.pdfAll ? new PdfOut(cw, ch) : null;
+    const d = new Date(), zipBase = `${t('الشهادات')} ${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+    let zip = new ZipOut(), partNo = 1;
+    const addFile = async (name, data) => {
+      if (zip.count && zip.size + (data.size ?? data.byteLength) > ZIP_PART_LIMIT) {   // too big for one file → save this part and start the next
+        download(zip.blob(), `${zipBase} (${t('جزء')} ${partNo++}).zip`);
+        zip = new ZipOut();
+      }
+      await zip.add(name, data);
+    };
     const ext = o.format === 'jpg' ? 'jpg' : 'png', mime = o.format === 'jpg' ? 'image/jpeg' : 'image/png';
     let done = 0, lastTop = null, clsIdx = 0;
     for (const g of groups) {
@@ -1163,23 +1208,27 @@ $('#expGo').onclick = async () => {
         if (o.images) {
           const base = `${pad(it.seq, g.items.length)} - ${safe(resolve(o.name || seqKey(), it.row, it)) || t('شهادة')}`;
           let nm = base, k = 2; while (used.has(nm)) nm = `${base} (${k++})`; used.add(nm);
-          zip.file(`${folder}/${nm}.${ext}`, await canvasBlob(c, mime, 0.95));
+          await addFile(`${folder}/${nm}.${ext}`, await canvasBlob(c, mime, 0.95));
         }
         if (pdf || all) { const jpg = c.toDataURL('image/jpeg', 0.92); if (pdf) pdf.add(jpg); if (all) all.add(jpg); }
         done++; progress(done, total, `${g.top ? g.top + ' › ' : ''}${g.cls} — ${t('%a من %b', { a: it.seq, b: g.items.length })}   (${t('الإجمالي')} ${done}/${total})`);
         await tick();
       }
-      if (pdf) zip.file(`${folder}/${t('شهادات %c', { c: safe(g.cls) })}.pdf`, pdf.out());
+      if (pdf) { await addFile(`${folder}/${t('شهادات %c', { c: safe(g.cls) })}.pdf`, pdf.out()); pdf.doc = null; }
     }
-    if (all) { progress(done, total, t('جاري إنشاء ملف PDF المجمّع...')); await tick(); zip.file(t('جميع الشهادات مرتبة حسب الصف.pdf'), all.out()); }
-    progress(done, total, t('جاري ضغط الملف...'));
-    const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, m => $('#expTxt').textContent = `${t('جاري ضغط الملف...')} ${Math.round(m.percent)}%`);
-    const d = new Date();
-    download(blob, `${t('الشهادات')} ${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}.zip`);
-    progress(total, total, t('✓ تم توليد %n شهادة في %c صف — تم تحميل ملف ZIP', { n: total, c: groups.length }));
-    toast(t('تم! افتح ملف ZIP المحمَّل'));
+    if (all) { progress(done, total, t('جاري إنشاء ملف PDF المجمّع...')); await tick(); await addFile(t('جميع الشهادات مرتبة حسب الصف.pdf'), all.out()); all.doc = null; }
+    progress(done, total, t('جاري تجهيز ملف التحميل...')); await tick();
+    download(zip.blob(), partNo > 1 ? `${zipBase} (${t('جزء')} ${partNo}).zip` : `${zipBase}.zip`);
+    if (partNo > 1) {
+      progress(total, total, t('✓ تم توليد %n شهادة — الملف كبير فتم تقسيمه إلى %p ملفات ZIP', { n: total, p: partNo }));
+      toast(t('تم! الشهادات في %p ملفات ZIP. إذا سألك المتصفح عن تحميل عدة ملفات اضغط «سماح».', { p: partNo }), 10000);
+    } else {
+      progress(total, total, t('✓ تم توليد %n شهادة في %c صف — تم تحميل ملف ZIP', { n: total, c: groups.length }));
+      toast(t('تم! افتح ملف ZIP المحمَّل'));
+    }
   } catch (err) {
     if (err.message === 'cancel') progress(0, 1, t('تم الإيقاف'));
+    else if (isMemErr(err)) { console.error(err); progress(0, 1, t('الملف كبير جداً على المتصفح. جرّب اختيار «JPG — حجم أصغر» أو دقة 75%، أو ألغِ خيار PDF، أو ولّد بعض الصفوف في كل مرة.')); }
     else { console.error(err); progress(0, 1, t('حدث خطأ: ') + err.message); }
   } finally {
     busy = false; $('#expGo').disabled = false; $('#expCancel').textContent = t('إغلاق');
@@ -1295,5 +1344,5 @@ renderAllPanels();
 if (!S.imgSrc) commit();
 let seenTour = false; try { seenTour = !!localStorage.getItem(LS_TOUR); } catch { seenTour = true; }
 if (!seenTour && !restored) setTimeout(startTour, 600);
-window.__cert = { S, setImage, loadDataFile, loadFromSheet, addField, select, requestRender, getGroups, undo, redo, applyTemplate, startTour, setTab, HIST };
+window.__cert = { S, setImage, loadDataFile, loadFromSheet, addField, select, requestRender, getGroups, undo, redo, applyTemplate, startTour, setTab, HIST, setZipLimit: n => { ZIP_PART_LIMIT = n; } };
 })();
