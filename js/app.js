@@ -118,7 +118,8 @@ function autoMap() {
   }
 }
 function hexA(h, a) { const n = parseInt(String(h).slice(1), 16) || 0; return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; }
-const safe = s => String(s ?? '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 90);
+// file/folder names: invisible formatting marks (e.g. U+200E pasted with names) make Windows refuse to open the ZIP
+const safe = s => String(s ?? '').replace(/\p{Cf}/gu, '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 90).trim();
 const pad = (n, total) => String(n).padStart(Math.max(2, String(total).length), '0');
 const tick = () => new Promise(r => setTimeout(r, 0));
 function download(blob, name) {
@@ -1129,26 +1130,40 @@ const CRC_T = (() => { const tb = new Uint32Array(256); for (let n = 0; n < 256;
 function crc32(u8) { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
 class ZipOut {
   constructor() {
-    this.parts = []; this.cd = []; this.cdSize = 0; this.size = 0; this.count = 0;
+    this.parts = []; this.cd = []; this.cdSize = 0; this.size = 0; this.count = 0; this.dirs = new Set();
     const d = new Date();
     this.time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
     this.date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   }
   async add(name, data) {
+    const segs = name.split('/');   // folder entries first (like JSZip did)
+    for (let i = 1; i < segs.length; i++) {
+      const dir = segs.slice(0, i).join('/') + '/';
+      if (!this.dirs.has(dir)) { this.dirs.add(dir); this.entry(dir, null, 0, 0); }
+    }
     const blob = data instanceof Blob ? data : new Blob([data]);
-    const crc = crc32(new Uint8Array(await blob.arrayBuffer())), len = blob.size;
-    const nm = new TextEncoder().encode(name);
+    this.entry(name, blob, crc32(new Uint8Array(await blob.arrayBuffer())), blob.size);
+  }
+  entry(name, blob, crc, len) {
+    const nm = new TextEncoder().encode(name), isDir = !blob;
+    // "Unicode Path" extra field (0x7075): Windows Explorer reads Arabic names from here, not from the UTF-8 flag
+    const ex = new DataView(new ArrayBuffer(9 + nm.length));
+    ex.setUint16(0, 0x7075, true); ex.setUint16(2, 5 + nm.length, true); ex.setUint8(4, 1); ex.setUint32(5, crc32(nm), true);
+    new Uint8Array(ex.buffer).set(nm, 9);
     const h = new DataView(new ArrayBuffer(30));
     h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true);   // UTF-8 names
     h.setUint16(10, this.time, true); h.setUint16(12, this.date, true);
-    h.setUint32(14, crc, true); h.setUint32(18, len, true); h.setUint32(22, len, true); h.setUint16(26, nm.length, true);
+    h.setUint32(14, crc, true); h.setUint32(18, len, true); h.setUint32(22, len, true);
+    h.setUint16(26, nm.length, true); h.setUint16(28, ex.byteLength, true);
     const c = new DataView(new ArrayBuffer(46));
     c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
     c.setUint16(12, this.time, true); c.setUint16(14, this.date, true);
-    c.setUint32(16, crc, true); c.setUint32(20, len, true); c.setUint32(24, len, true); c.setUint16(28, nm.length, true);
-    c.setUint32(42, this.size, true);
-    this.parts.push(h.buffer, nm, blob); this.cd.push(c.buffer, nm);
-    this.size += 30 + nm.length + len; this.cdSize += 46 + nm.length; this.count++;
+    c.setUint32(16, crc, true); c.setUint32(20, len, true); c.setUint32(24, len, true);
+    c.setUint16(28, nm.length, true); c.setUint16(30, ex.byteLength, true);
+    c.setUint32(38, isDir ? 0x10 : 0, true); c.setUint32(42, this.size, true);
+    this.parts.push(h.buffer, nm, ex.buffer); if (blob) this.parts.push(blob);
+    this.cd.push(c.buffer, nm, ex.buffer);
+    this.size += 30 + nm.length + ex.byteLength + len; this.cdSize += 46 + nm.length + ex.byteLength; this.count++;
   }
   blob() {
     const e = new DataView(new ArrayBuffer(22));
